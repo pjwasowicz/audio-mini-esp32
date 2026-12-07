@@ -6,6 +6,7 @@
 
 #include "BellHTTPServer.h"
 #include "Dziennik.h"
+#include "LogPamiec.h"
 #include "Sterownik.h"
 #include "civetweb.h"
 #include "nlohmann/json.hpp"
@@ -52,6 +53,7 @@ void rejestruj(std::shared_ptr<bell::BellHTTPServer> s) {
   s->registerGet("/api/status", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(sterownik::json_status()); });
   s->registerGet("/api/wejscie", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(sterownik::json_wejscie()); });
   s->registerGet("/api/system", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(sterownik::json_system()); });
+  s->registerGet("/api/log", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(log_pamiec::json()); });
   s->registerGet("/api/resety", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(dziennik::json()); });
 
   s->registerPost("/api/wejscie", [w](struct mg_connection* c) {

@@ -1,0 +1,97 @@
+diff --git a/cspot/include/AccessKeyFetcher.h b/cspot/include/AccessKeyFetcher.h
+index 85f44bb..a848c99 100644
+--- a/cspot/include/AccessKeyFetcher.h
++++ b/cspot/include/AccessKeyFetcher.h
+@@ -6,6 +6,9 @@
+ #include <string>      // for string
+ 
+ namespace cspot {
++// login5 odrzucił zapisane dane logowania (INVALID_CREDENTIALS) – potrzebne nowe logowanie z telefonu
++extern std::atomic<bool> daneLogowaniaOdrzucone;
++
+ struct Context;
+ 
+ class AccessKeyFetcher {
+diff --git a/cspot/src/AccessKeyFetcher.cpp b/cspot/src/AccessKeyFetcher.cpp
+index 2d9783d..cb4e980 100644
+--- a/cspot/src/AccessKeyFetcher.cpp
++++ b/cspot/src/AccessKeyFetcher.cpp
+@@ -1,5 +1,6 @@
+ #include "AccessKeyFetcher.h"
+ 
++#include <chrono>
+ #include <cstring>           // for strrchr
+ #include <initializer_list>  // for initializer_list
+ #include <map>               // for operator!=, operator==
+@@ -29,7 +30,7 @@
+ using namespace cspot;
+ 
+ static std::string CLIENT_ID =
+-    "65b708073fc0480ea92a077233ca87bd";  // Spotify web client's client id
++    "65b708073fc0480ea92a077233ca87bd";  // keymaster, jak w librespot: dane logowania są z nim związane
+ 
+ static std::string SCOPES =
+     "streaming,user-library-read,user-library-modify,user-top-read,user-read-"
+@@ -60,11 +61,19 @@ std::string AccessKeyFetcher::getAccessKey() {
+   return accessKey;
+ }
+ 
++// po nieudanych próbach przerwa – wcześniej pętla kolejki pytała login5 kilka razy na sekundę
++static std::chrono::steady_clock::time_point tokenNieWczesniej{};
++static int tokenPorazki = 0;
++std::atomic<bool> cspot::daneLogowaniaOdrzucone{false};
++
+ void AccessKeyFetcher::updateAccessKey() {
+   if (keyPending) {
+     // Already pending refresh request
+     return;
+   }
++  if (std::chrono::steady_clock::now() < tokenNieWczesniej) {
++    return;
++  }
+ 
+   keyPending = true;
+ 
+@@ -93,6 +102,7 @@ void AccessKeyFetcher::updateAccessKey() {
+   // Max retry of 3, can receive different hash cat types
+   int retryCount = 3;
+   bool success = false;
++  bool odrzucone = false;
+ 
+   do {
+     auto encodedRequest = pbEncode(LoginRequest_fields, &loginRequest);
+@@ -126,7 +136,17 @@ void AccessKeyFetcher::updateAccessKey() {
+       this->expiresAt =
+           ctx->timeProvider->getSyncedTimestamp() + (expiresIn * 1000);
+     } else {
+-      CSPOT_LOG(error, "Failed to fetch access token");
++      odrzucone = loginResponse.which_response == LoginResponse_error_tag &&
++                  loginResponse.response.error == LoginError_INVALID_CREDENTIALS;
++      // diagnostyka: co login5 odpowiedział (rozmiar, rodzaj odpowiedzi, kod błędu, pierwsze bajty)
++      std::string hex;
++      for (size_t i = 0; i < responseBytes.size() && i < 32; i++)
++        hex += string_format("%02x", responseBytes[i]);
++      CSPOT_LOG(error, "Failed to fetch access token: %u B, which=%d, error=%d, data=%s",
++                (unsigned)responseBytes.size(), (int)loginResponse.which_response,
++                loginResponse.which_response == LoginResponse_error_tag ? (int)loginResponse.response.error
++                                                                         : -1,
++                hex.c_str());
+     }
+ 
+     // Free up allocated memory for response
+@@ -135,5 +155,15 @@ void AccessKeyFetcher::updateAccessKey() {
+     retryCount--;
+   } while (retryCount >= 0 && !success);
+ 
++  if (!success && odrzucone) daneLogowaniaOdrzucone = true;
++  if (success) {
++    tokenPorazki = 0;
++  } else {
++    tokenPorazki++;
++    int przerwa = tokenPorazki < 3 ? 5 : tokenPorazki < 6 ? 30 : 120;
++    tokenNieWczesniej = std::chrono::steady_clock::now() + std::chrono::seconds(przerwa);
++    CSPOT_LOG(error, "Access token: next attempt in %d s", przerwa);
++  }
++
+   keyPending = false;
+ }

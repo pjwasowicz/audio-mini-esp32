@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include <AccessKeyFetcher.h>
 #include <CSpotContext.h>
 #include <LoginBlob.h>
 #include <SpircHandler.h>
@@ -42,6 +43,7 @@
 #include "Dziennik.h"
 #include "I2SAudioSink.h"
 #include "Konfiguracja.h"
+#include "LogPamiec.h"
 #include "Panel.h"
 #include "SpotifyPlayer.h"
 #include "Sprzet.h"
@@ -159,6 +161,12 @@ static constexpr int64_t CISZA_MS = 30000;       // tyle po przekroczeniu limitu
 // (stos w pamięci wewnętrznej), potem restart.
 static std::string loginDoZapisu;
 
+// stan logowania dla zeroconf (jak w go-librespot): aktywny użytkownik w getInfo, konto w trakcie logowania
+static std::mutex zeroconfMtx;
+static std::string aktywnyUzytkownik;
+static std::string logujacySie;
+static const char* ODPOWIEDZ_OK = R"({"status":101,"statusString":"OK","spotifyError":0})";
+
 static void restartZa(int ms) {
   xTaskCreate(
       [](void* a) {
@@ -196,6 +204,14 @@ static void straznik(void*) {
     if (!sesjaAktywna || wifiZerwaneOd) continue;
     if (wifiPoAwarii) wznow("Wi-Fi wróciło po przerwie");
     if (teraz_ms() - ostatniPakiet > CISZA_MS) wznow("brak sygnału od serwera Spotify");
+    if (cspot::daneLogowaniaOdrzucone) {
+      // jak w librespot: nieważne dane logowania trzeba odnowić z telefonu – kasujemy je, po restarcie
+      // urządzenie nie ma aktywnego użytkownika, więc telefon przy wyborze wyśle nowe (addUser)
+      ustawienia::zapisz_login("");
+      sterownik::stan_sieci("wybierz w Spotify");
+      vTaskDelay(pdMS_TO_TICKS(3000));
+      wznow("login5 odrzucił dane logowania");
+    }
   }
 }
 
@@ -212,21 +228,29 @@ class CSpotTask {
     mdns_instance_name_set(CONFIG_AUDIO_DEVICE_NAME);
     std::atomic<bool> gotBlob = false;
     auto blob = std::make_shared<cspot::LoginBlob>(CONFIG_AUDIO_DEVICE_NAME);
+    blob->setDeviceId(ustawienia::id_urzadzenia(blob->getDeviceId()));   // stały (jak device_id w go-librespot)
 
     std::shared_ptr<bell::BellHTTPServer> server = std::make_shared<bell::BellHTTPServer>(8080);
     panel::rejestruj(server);
     aktualizacja::rejestruj(server);   // wgrywanie programu przez Wi-Fi (make ota)
     mdns_service_add(CONFIG_AUDIO_DEVICE_NAME, "_http", "_tcp", 8080, nullptr, 0);
 
-    server->registerGet("/spotify_info", [server, blob](struct mg_connection*) {
-      return server->makeJsonResponse(blob->buildZeroconfInfo());
+    // Zeroconf jak w librespot / go-librespot: getInfo z aktywnym użytkownikiem, addUser z kodami HTTP
+    // 400 (zła suma kontrolna), 403 (trwa logowanie innego konta), 500 (brak pól, zły base64).
+    auto info = [blob]() {
+      // pola jak w librespot (Rust): wersja 2.7.1, scope i resolverVersion z cspot; aktywny użytkownik
+      // w activeUser, availability puste
+      auto j = nlohmann::json::parse(blob->buildZeroconfInfo());
+      j["availability"] = "";
+      std::lock_guard<std::mutex> l(zeroconfMtx);
+      j["activeUser"] = aktywnyUzytkownik;
+      return j.dump();
+    };
+    server->registerGet("/spotify_info", [server, info](struct mg_connection* conn) {
+      BELL_LOG(info, "cspot", "zeroconf getInfo od %s", mg_get_request_info(conn)->remote_addr);
+      return server->makeJsonResponse(info());
     });
-    server->registerPost("/spotify_info", [server, blob, &gotBlob](struct mg_connection* conn) {
-      nlohmann::json obj;
-      obj["status"] = 101;
-      obj["spotifyError"] = 0;
-      obj["statusString"] = "ERROR-OK";
-
+    server->registerPost("/spotify_info", [server, blob, info, &gotBlob](struct mg_connection* conn) {
       std::string body;
       auto requestInfo = mg_get_request_info(conn);
       if (requestInfo->content_length > 0) {
@@ -239,39 +263,66 @@ class CSpotTask {
           got += n;
         }
         body.resize(got);
-
-        mg_header hd[16];
-        int num = mg_split_form_urlencoded(body.data(), hd, 16);
-        std::map<std::string, std::string> queryMap;
-        for (int i = 0; i < num; i++) queryMap[hd[i].name] = hd[i].value;
-
-        try {
-          // logowanie z telefonu (dowolne konto): odszyfrowanie tym samym obiektem, którego klucz
-          // publiczny poszedł w GET /spotify_info; bez sesji zapis po udanym logowaniu w runTask
-          blob->loadZeroconfQuery(queryMap);
-          BELL_LOG(info, "cspot", "Logowanie z telefonu: %s", blob->getUserName().c_str());
-          if (sesjaAktywna) {
-            loginDoZapisu = blob->toJson();  // przełączenie konta: zapis i restart po odpowiedzi do telefonu
-            restartZa(800);
-          } else {
-            gotBlob = true;
-          }
-        } catch (const std::exception& e) {
-          BELL_LOG(error, "cspot", "Logowanie nieudane: %s", e.what());
-          obj["status"] = 303;
-          obj["statusString"] = "ERROR-INVALID-ARGUMENTS";
-        }
       }
-      return server->makeJsonResponse(obj.dump());
+      mg_header hd[16];
+      int num = body.empty() ? 0 : mg_split_form_urlencoded(body.data(), hd, 16);
+      std::map<std::string, std::string> queryMap;
+      for (int i = 0; i < num; i++) queryMap[hd[i].name] = hd[i].value;
+
+      const std::string& akcja = queryMap["action"];
+      BELL_LOG(info, "cspot", "zeroconf %s od %s", akcja.c_str(), requestInfo->remote_addr);
+      if (akcja == "getInfo") return server->makeJsonResponse(info());
+      if (akcja != "addUser") return server->makeJsonResponse("{}", 400);
+      for (const char* pole : {"userName", "blob", "clientKey", "deviceName"})
+        if (queryMap[pole].empty()) {
+          BELL_LOG(error, "cspot", "Logowanie: brak pola %s", pole);
+          return server->makeJsonResponse("{}", 500);
+        }
+      const std::string uzytkownik = queryMap["userName"];
+      {
+        std::lock_guard<std::mutex> l(zeroconfMtx);
+        if (logujacySie == uzytkownik) return server->makeJsonResponse(ODPOWIEDZ_OK);   // powtórzone żądanie
+        if (!logujacySie.empty()) return server->makeJsonResponse("{}", 403);            // trwa logowanie innego konta
+        logujacySie = uzytkownik;
+      }
+      try {
+        // logowanie z telefonu (dowolne konto, także to samo co teraz – jak w librespot sesja zaczyna się
+        // od nowa): odszyfrowanie tym samym obiektem, którego klucz publiczny poszedł w getInfo
+        blob->loadZeroconfQuery(queryMap);
+      } catch (const std::exception& e) {
+        BELL_LOG(error, "cspot", "Logowanie nieudane: %s", e.what());
+        {
+          std::lock_guard<std::mutex> l(zeroconfMtx);
+          logujacySie.clear();
+        }
+        bool zlaSuma = std::string(e.what()).find("MAC") != std::string::npos;
+        return server->makeJsonResponse("{}", zlaSuma ? 400 : 500);
+      }
+      BELL_LOG(info, "cspot", "Logowanie z telefonu: %s", uzytkownik.c_str());
+      if (sesjaAktywna) {
+        {
+          std::lock_guard<std::mutex> l(zeroconfMtx);
+          aktywnyUzytkownik.clear();
+        }
+        loginDoZapisu = blob->toJson();  // nowa sesja: zapis i restart po odpowiedzi do telefonu
+        restartZa(800);
+      } else {
+        gotBlob = true;
+      }
+      return server->makeJsonResponse(ODPOWIEDZ_OK);
     });
     bell::MDNSService::registerService(blob->getDeviceName(), "_spotify-connect", "_tcp", "", 8080,
-                                       {{"VERSION", "1.0"}, {"CPath", "/spotify_info"}, {"Stack", "SP"}});
+                                       {{"CPath", "/spotify_info"}, {"VERSION", "1.0"}, {"Stack", "SP"}});
 
     // zapamiętane logowanie: od razu, bez czekania na telefon
     std::string zapisany = ustawienia::login();
     if (!zapisany.empty()) {
       try {
         blob->loadJson(zapisany);
+        {
+          std::lock_guard<std::mutex> l(zeroconfMtx);
+          logujacySie = blob->getUserName();   // telefon z tym samym kontem nie przerywa logowania
+        }
         gotBlob = true;
         BELL_LOG(info, "cspot", "Zapamiętane logowanie: %s", blob->getUserName().c_str());
       } catch (const std::exception& e) {
@@ -321,6 +372,11 @@ class CSpotTask {
     blob->authType = 1;                   // AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS
     blob->authData = ctx->config.authData;
     ustawienia::zapisz_login(blob->toJson());
+    {
+      std::lock_guard<std::mutex> l(zeroconfMtx);
+      logujacySie.clear();
+      aktywnyUzytkownik = blob->getUserName();
+    }
 
     auto handler = std::make_shared<cspot::SpircHandler>(ctx);
     ctx->session->startTask();
@@ -371,7 +427,7 @@ void app_main(void) {
   ESP_LOGI(TAG, "Wi-Fi połączone");
   czas();
 
-  bell::setDefaultLogger();
+  log_pamiec::start();                    // komunikaty cspot także do /api/log
   if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0) {
     xTaskCreatePinnedToCoreWithCaps(CSpotTask::entry, "cspot", 32 * 1024, nullptr, 5, nullptr, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

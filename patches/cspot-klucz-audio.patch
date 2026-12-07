@@ -1,0 +1,118 @@
+diff --git a/cspot/include/TrackQueue.h b/cspot/include/TrackQueue.h
+index 8e2f0c3..43bfa90 100644
+--- a/cspot/include/TrackQueue.h
++++ b/cspot/include/TrackQueue.h
+@@ -30,6 +30,10 @@ struct TrackInfo {
+   void loadPbEpisode(Episode* pbEpisode, const std::vector<uint8_t>& gid);
+ };
+ 
++// Kod ostatniej odmowy klucza audio (0 = ostatni klucz wydany): 2 = ukryty limit zapytań Spotify
++// (pomaga odczekanie), 1 = stała odmowa dla konta. Do diagnostyki w aplikacji.
++extern std::atomic<int> ostatniKodKlucza;
++
+ class QueuedTrack {
+  public:
+   QueuedTrack(TrackReference& ref, std::shared_ptr<cspot::Context> ctx,
+@@ -78,6 +82,7 @@ class QueuedTrack {
+   std::shared_ptr<cspot::Context> ctx;
+ 
+   uint64_t pendingMercuryRequest = 0;
++  int probyKlucza = 0;   // ponowienia po odmowie z kodem 2 (limit zapytań)
+   uint32_t pendingAudioKeyRequest = 0;
+ 
+   std::vector<uint8_t> trackId, fileId, audioKey;
+diff --git a/cspot/src/TrackPlayer.cpp b/cspot/src/TrackPlayer.cpp
+index c96f2ec..a2823ad 100644
+--- a/cspot/src/TrackPlayer.cpp
++++ b/cspot/src/TrackPlayer.cpp
+@@ -159,7 +159,12 @@ void TrackPlayer::runTask() {
+     inFuture = trackOffset > 0;
+ 
+     if (track->state != QueuedTrack::State::READY) {
+-      track->loadedSemaphore->twait(5000);
++      // czekamy, dopóki utwór się ładuje – przy odmowach klucza (limit) ponowienia trwają do ok. minuty;
++      // przeskok po 5 s prosiłby o kolejne klucze i podtrzymywał limit
++      for (int s = 0; s < 75 && !pendingReset && track->state != QueuedTrack::State::READY &&
++                      track->state != QueuedTrack::State::FAILED;
++           s++)
++        track->loadedSemaphore->twait(1000);
+ 
+       if (track->state != QueuedTrack::State::READY) {
+         CSPOT_LOG(error, "Track failed to load, skipping it");
+diff --git a/cspot/src/TrackQueue.cpp b/cspot/src/TrackQueue.cpp
+index 26ec0a2..f68fcab 100644
+--- a/cspot/src/TrackQueue.cpp
++++ b/cspot/src/TrackQueue.cpp
+@@ -2,6 +2,8 @@
+ #include <pb_decode.h>
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
+ #include <functional>
+ #include <memory>
+ #include <mutex>
+@@ -242,9 +244,26 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
+   state = State::KEY_REQUIRED;
+ }
+ 
++std::atomic<int> cspot::ostatniKodKlucza{0};
++
++// Spotify odmawia kluczy (kod 2), gdy prosi się o nie za szybko – ukryty limit; dalsze prośby od razu go
++// podtrzymują. Jak w librespot (#1844): prośby co najmniej 200 ms, po odmowie przerwa 3 s, 5 s, potem 10 s
++// dla całej sesji, a ten sam utwór prosi ponownie zamiast być przeskakiwany (do ok. minuty).
++static std::mutex kluczMutex;
++static std::chrono::steady_clock::time_point kluczNieWczesniej{};
++static int odmowyZRzedu = 0;
++static constexpr int MAKS_PROB_KLUCZA = 8;
++
+ void QueuedTrack::stepLoadAudioFile(
+     std::mutex& trackListMutex,
+     std::shared_ptr<bell::WrappedSemaphore> updateSemaphore) {
++  {
++    std::scoped_lock l(kluczMutex);
++    auto teraz = std::chrono::steady_clock::now();
++    if (teraz < kluczNieWczesniej)
++      return;  // czekamy (odstęp albo przerwa po odmowie); pętla kolejki wróci tu za chwilę
++    kluczNieWczesniej = teraz + std::chrono::milliseconds(200);
++  }
+   // Request audio key
+   this->pendingAudioKeyRequest = ctx->session->requestAudioKey(
+       trackId, fileId,
+@@ -256,12 +275,32 @@ void QueuedTrack::stepLoadAudioFile(
+           CSPOT_LOG(info, "Got audio key");
+           this->audioKey =
+               std::vector<uint8_t>(audioKey.begin() + 4, audioKey.end());
+-
++          {
++            std::scoped_lock l(kluczMutex);
++            odmowyZRzedu = 0;
++          }
++          ostatniKodKlucza = 0;
+           state = State::CDN_REQUIRED;
+         } else {
+-          CSPOT_LOG(error, "Failed to get audio key");
+-          state = State::FAILED;
+-          loadedSemaphore->give();
++          int kod = audioKey.size() >= 6 ? (audioKey[4] << 8 | audioKey[5]) : -1;
++          ostatniKodKlucza = kod;
++          if (kod == 2 && ++probyKlucza <= MAKS_PROB_KLUCZA) {
++            int przerwa;
++            {
++              std::scoped_lock l(kluczMutex);
++              odmowyZRzedu++;
++              przerwa = odmowyZRzedu == 1 ? 3000 : odmowyZRzedu == 2 ? 5000 : 10000;
++              kluczNieWczesniej =
++                  std::chrono::steady_clock::now() + std::chrono::milliseconds(przerwa);
++            }
++            CSPOT_LOG(error, "Audio key refused (code 2, rate limit), retry %d in %d ms",
++                      probyKlucza, przerwa);
++            state = State::KEY_REQUIRED;   // ten sam utwór poprosi ponownie po przerwie
++          } else {
++            CSPOT_LOG(error, "Failed to get audio key (code %d)", kod);
++            state = State::FAILED;
++            loadedSemaphore->give();
++          }
+         }
+         updateSemaphore->give();
+       });

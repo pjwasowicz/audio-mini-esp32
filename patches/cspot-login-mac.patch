@@ -1,5 +1,18 @@
+diff --git a/cspot/include/LoginBlob.h b/cspot/include/LoginBlob.h
+index 0a8bb00..bdc9548 100644
+--- a/cspot/include/LoginBlob.h
++++ b/cspot/include/LoginBlob.h
+@@ -38,6 +38,8 @@ class LoginBlob {
+ 
+   std::string buildZeroconfInfo();
+   std::string getDeviceId();
++  // stały identyfikator urządzenia (jak device_id w go-librespot: losowy, zapamiętany)
++  void setDeviceId(const std::string& id);
+   std::string getDeviceName();
+   std::string getUserName();
+ 
 diff --git a/cspot/src/LoginBlob.cpp b/cspot/src/LoginBlob.cpp
-index 62c9df1..f2fd954 100644
+index 62c9df1..d960ad0 100644
 --- a/cspot/src/LoginBlob.cpp
 +++ b/cspot/src/LoginBlob.cpp
 @@ -1,3 +1,4 @@
@@ -7,7 +20,17 @@ index 62c9df1..f2fd954 100644
  #include "LoginBlob.h"
  
  #include <stdio.h>           // for sprintf
-@@ -57,6 +58,7 @@ std::vector<uint8_t> LoginBlob::decodeBlob(
+@@ -31,6 +32,9 @@ LoginBlob::LoginBlob(std::string name) {
+ std::vector<uint8_t> LoginBlob::decodeBlob(
+     const std::vector<uint8_t>& blob, const std::vector<uint8_t>& sharedKey) {
+   // 0:16 - iv; 17:-20 - blob; -20:0 - checksum
++  if (blob.size() < 16 + 1 + 20) {
++    throw std::runtime_error("login blob too short");
++  }
+   auto iv = std::vector<uint8_t>(blob.begin(), blob.begin() + 16);
+   auto encrypted = std::vector<uint8_t>(blob.begin() + 16, blob.end() - 20);
+   auto checksum = std::vector<uint8_t>(blob.end() - 20, blob.end());
+@@ -57,6 +61,7 @@ std::vector<uint8_t> LoginBlob::decodeBlob(
    // Check checksum
    if (mac != checksum) {
      CSPOT_LOG(error, "Mac doesn't match!");
@@ -15,6 +38,16 @@ index 62c9df1..f2fd954 100644
    }
  
    encryptionKey =
+@@ -261,6 +266,9 @@ std::string LoginBlob::buildZeroconfInfo() {
+ std::string LoginBlob::getDeviceId() {
+   return this->deviceId;
+ }
++void LoginBlob::setDeviceId(const std::string& id) {
++  this->deviceId = id;
++}
+ std::string LoginBlob::getDeviceName() {
+   return this->name;
+ }
 diff --git a/cspot/src/PlainConnection.cpp b/cspot/src/PlainConnection.cpp
 index 1bff6cf..ce9aab4 100644
 --- a/cspot/src/PlainConnection.cpp
@@ -48,3 +81,16 @@ index 1bff6cf..ce9aab4 100644
    CSPOT_LOG(debug, "Connected to spotify server");
  }
  
+diff --git a/cspot/src/Session.cpp b/cspot/src/Session.cpp
+index 74bd063..7a63908 100644
+--- a/cspot/src/Session.cpp
++++ b/cspot/src/Session.cpp
+@@ -75,7 +75,7 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
+   authBlob = blob;
+   // prepare authentication request proto
+   auto data = challenges->prepareAuthPacket(blob->authData, blob->authType,
+-                                            deviceId, blob->username);
++                                            blob->getDeviceId(), blob->username);
+ 
+   // Send login request
+   this->shanConn->sendPacket(LOGIN_REQUEST_COMMAND, data);

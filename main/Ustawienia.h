@@ -11,6 +11,9 @@ int wejscie();
 void zapisz_wejscie(int nr);
 std::string login();                 // JSON LoginBlob (username, authType, authData) albo ""
 void zapisz_login(const std::string& json);
+// identyfikator urządzenia Spotify (40 znaków hex), zapamiętany jak w go-librespot: losowy na nowym urządzeniu,
+// a przy istniejącym logowaniu dotychczasowy (dane logowania są z nim związane)
+std::string id_urzadzenia(const std::string& dotychczasowy);
 // sieć Wi-Fi ustawiona w trybie konfiguracji (pierwszeństwo przed ustawieniami z kompilacji); false = brak
 bool wifi(std::string& ssid, std::string& haslo);
 void zapisz_wifi(const std::string& ssid, const std::string& haslo);

@@ -13,6 +13,8 @@ laduj() {   # katalog repozytorium, plik łatki
 laduj cspot/cspot/bell "$PWD/patches/nanopb-protobuf7.patch"
 laduj cspot/cspot "$PWD/patches/cspot-login-mac.patch"
 laduj cspot/cspot "$PWD/patches/cspot-mercury-stabilnosc.patch"   # stos 16 KB, ping od startu, blokada map
+laduj cspot/cspot "$PWD/patches/cspot-klucz-audio.patch"   # odstępy i ponawianie klucza audio przy limicie Spotify
+laduj cspot/cspot "$PWD/patches/cspot-login5.patch"   # token login5: client_id keymaster, przerwy po błędach, odrzucone dane
 laduj cspot/cspot/bell "$PWD/patches/bell-civetweb-threads.patch"
 laduj cspot/cspot/bell "$PWD/patches/bell-bufor-audio.patch"   # bufor pełny w CentralAudioBuffer, zapis za tablicą w FadeEffect
 

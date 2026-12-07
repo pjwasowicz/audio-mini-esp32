@@ -2,7 +2,10 @@
 
 #include <functional>
 
+#include <cstdio>
+
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_memory_utils.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -129,6 +132,24 @@ static void zapisz_str(const char* klucz, const std::string& v) {
     nvs_commit(h);
     nvs_close(h);
   });
+}
+
+std::string id_urzadzenia(const std::string& dotychczasowy) {
+  std::string id = czytaj_str("id_spotify");
+  if (id.size() == 40) return id;
+  if (!login().empty()) {
+    // zapamiętane logowanie jest związane z identyfikatorem (login5 odrzuca je przy innym) – zostaje stary
+    id = dotychczasowy;
+  } else {
+    uint8_t los[20];
+    esp_fill_random(los, sizeof los);
+    char hex[41];
+    for (int i = 0; i < 20; i++) sprintf(hex + 2 * i, "%02x", los[i]);
+    id = hex;
+  }
+  zapisz_str("id_spotify", id);
+  ESP_LOGI(TAG, "identyfikator urządzenia Spotify: %s", id.c_str());
+  return id;
 }
 
 bool wifi(std::string& ssid, std::string& haslo) {

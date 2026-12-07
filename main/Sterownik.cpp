@@ -23,6 +23,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+namespace cspot {
+extern std::atomic<int> ostatniKodKlucza;   // TrackQueue.cpp: kod ostatniej odmowy klucza audio (0 = wydany)
+}
+
 namespace sterownik {
 
 static const char* TAG = "sterownik";
@@ -583,13 +587,13 @@ std::string json_system() {
   char b[400];
   snprintf(b, sizeof b,
            "{\"uptime_s\":%lld,\"rssi\":%d,\"heap\":%u,\"psram\":%u,\"pt2258\":%s,\"wyswietlacz\":%s,\"czuwanie\":%s,\"spotify\":%s,"
-           "\"i2c\":\"%s\",\"reset\":%d,\"ir\":%d,\"wersja\":\"%s\",\"bufor\":%d,\"przerwy\":%u}",
+           "\"i2c\":\"%s\",\"reset\":%d,\"ir\":%d,\"wersja\":\"%s\",\"bufor\":%d,\"przerwy\":%u,\"klucz\":%d}",
            (long long)(esp_timer_get_time() / 1000000), rssi,
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            pt.ok() ? "true" : "false", seg.ok() ? "true" : "false", czuwanie ? "true" : "false", spotify_ok ? "true" : "false",
            sprzet::i2c_adresy().c_str(), (int)esp_reset_reason(), ostatni_ir,
            esp_app_get_description()->version, odtwarzacz::bufor_proc.load(),
-           (unsigned)odtwarzacz::przerwy.load());   // 1 zasilanie, 3 program, 4 błąd, 9 spadek napięcia
+           (unsigned)odtwarzacz::przerwy.load(), cspot::ostatniKodKlucza.load());   // 1 zasilanie, 3 program, 4 błąd, 9 spadek napięcia
   return b;
 }
 

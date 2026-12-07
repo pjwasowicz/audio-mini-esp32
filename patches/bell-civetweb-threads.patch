@@ -1,5 +1,5 @@
 diff --git a/external/civetweb/civetweb.c b/external/civetweb/civetweb.c
-index 5a7cb2d..d8c863c 100644
+index 5a7cb2d..c37b574 100644
 --- a/external/civetweb/civetweb.c
 +++ b/external/civetweb/civetweb.c
 @@ -342,8 +342,11 @@ typedef cw_freertos_handle cw_thread_handle_t;
@@ -15,8 +15,12 @@ index 5a7cb2d..d8c863c 100644
  
    // TCB are cleanup in IDLE task, so give it some time
    // TODO: IMPLEMENT TCB CLEANUP
-@@ -5827,11 +5830,17 @@ mg_start_thread(mg_thread_func_t func, void *param)
+@@ -5825,13 +5828,21 @@ mg_start_thread(mg_thread_func_t func, void *param)
+   thread_id.stack_size = (HTTP_ESP_STACK + sizeof(StackType_t) - 1) / sizeof(StackType_t);
+   thread_id.task_buffer = (StaticTask_t*) heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); 
    thread_id.x_stack = (StackType_t*) heap_caps_malloc(thread_id.stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++  if (thread_id.x_stack == NULL)   /* płytka bez PSRAM: stos w wewnętrznej RAM */
++    thread_id.x_stack = (StackType_t*) heap_caps_malloc(thread_id.stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
    thread_id.param = param;
    thread_id.entry_func = func;
 -  thread_id.task_handle = xTaskCreateStaticPinnedToCore(freeRTOSTaskEntryFunc, "civetweb", thread_id.stack_size, &thread_id,
@@ -34,8 +38,12 @@ index 5a7cb2d..d8c863c 100644
      result = -1;
    }
  
-@@ -5874,12 +5883,18 @@ mg_start_thread_with_id(mg_thread_func_t func,
+@@ -5872,14 +5883,22 @@ mg_start_thread_with_id(mg_thread_func_t func,
+   thread_id.stack_size = (HTTP_ESP_STACK + sizeof(StackType_t) - 1) / sizeof(StackType_t);
+   thread_id.task_buffer = (StaticTask_t*) heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); 
    thread_id.x_stack = (StackType_t*) heap_caps_malloc(thread_id.stack_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++  if (thread_id.x_stack == NULL)   /* płytka bez PSRAM: stos w wewnętrznej RAM */
++    thread_id.x_stack = (StackType_t*) heap_caps_malloc(thread_id.stack_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
    thread_id.param = param;
    thread_id.entry_func = func;
 -  thread_id.task_handle = xTaskCreateStaticPinnedToCore(freeRTOSTaskEntryFunc, "civetweb", thread_id.stack_size, &thread_id,
