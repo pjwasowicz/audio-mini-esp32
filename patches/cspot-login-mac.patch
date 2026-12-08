@@ -12,14 +12,15 @@ index 0a8bb00..bdc9548 100644
    std::string getUserName();
  
 diff --git a/cspot/include/Session.h b/cspot/include/Session.h
-index df7f03c..9e452b6 100644
+index df7f03c..0001475 100644
 --- a/cspot/include/Session.h
 +++ b/cspot/include/Session.h
-@@ -27,6 +27,7 @@ class Session {
+@@ -27,6 +27,8 @@ class Session {
  
   public:
    Session();
 +  std::string canonicalUsername;   // APWelcome.canonical_username po udanym logowaniu
++  int reusableType = -1;           // APWelcome.reusable_auth_credentials_type (diagnostyka)
    ~Session();
  
    std::shared_ptr<cspot::ShannonConnection> shanConn;
@@ -94,7 +95,7 @@ index 1bff6cf..ce9aab4 100644
  }
  
 diff --git a/cspot/src/Session.cpp b/cspot/src/Session.cpp
-index 74bd063..52c8533 100644
+index 74bd063..90d8b32 100644
 --- a/cspot/src/Session.cpp
 +++ b/cspot/src/Session.cpp
 @@ -75,7 +75,7 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
@@ -106,11 +107,12 @@ index 74bd063..52c8533 100644
  
    // Send login request
    this->shanConn->sendPacket(LOGIN_REQUEST_COMMAND, data);
-@@ -86,6 +86,7 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
+@@ -86,6 +86,8 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
        APWelcome welcome;
        CSPOT_LOG(debug, "Authorization successful");
        pbDecode(welcome, APWelcome_fields, packet.data);
 +      canonicalUsername = welcome.canonical_username;   // jak w go-librespot: nazwa z APWelcome
++      reusableType = (int)welcome.reusable_auth_credentials_type;
        return std::vector<uint8_t>(welcome.reusable_auth_credentials.bytes,
                                    welcome.reusable_auth_credentials.bytes +
                                        welcome.reusable_auth_credentials.size);

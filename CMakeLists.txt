@@ -9,7 +9,7 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.local")
 endif()
 
 # numer wersji programu (wyświetlacz po starcie, /api/system): przy każdej zmianie +0.1
-set(PROJECT_VER "2.8")
+set(PROJECT_VER "3.1")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(audioesp)

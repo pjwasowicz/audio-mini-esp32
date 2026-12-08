@@ -221,12 +221,11 @@ static void straznik(void*) {
       if (teraz_ms() - sesjaOd > 120000) {
         wznow("login5 odrzucił dane sesji");
       } else {
-        {
-          std::lock_guard<std::mutex> l(zeroconfMtx);
-          aktywnyUzytkownik.clear();
-        }
-        sterownik::stan_sieci("wybierz w Spotify");
-        BELL_LOG(error, "cspot", "login5 odrzuca zapisane dane - wybierz urządzenie w telefonie");
+        // jak go-librespot (błąd przy starcie kończy sesję): restart bez sesji – urządzenie widoczne tylko
+        // lokalnie, bez użytkownika, więc telefon przy wyborze wyśle nowe dane (addUser). Dane zostają w NVS.
+        BELL_LOG(error, "cspot", "login5 odrzuca zapisane dane - restart bez sesji, wybierz urządzenie w telefonie");
+        ustawienia::zapisz_liczbe("bez_sesji", 1);
+        wznow("login5 odrzuca dane - czekam na telefon");
       }
     }
   }
@@ -260,6 +259,8 @@ class CSpotTask {
       // w activeUser, availability puste
       auto j = nlohmann::json::parse(blob->buildZeroconfInfo());
       j["availability"] = "";
+      // jak go-librespot: telefon tworzy dane logowania dla tego client_id; bez niego login5 (keymaster) je odrzuca
+      j["clientID"] = "65b708073fc0480ea92a077233ca87bd";
       std::lock_guard<std::mutex> l(zeroconfMtx);
       j["activeUser"] = aktywnyUzytkownik;
       return j.dump();
@@ -335,6 +336,13 @@ class CSpotTask {
 
     // zapamiętane logowanie: od razu, bez czekania na telefon
     std::string zapisany = ustawienia::login();
+    if (ustawienia::liczba("bez_sesji", 0) == 1) {
+      // poprzednia sesja: login5 odrzucił zapisane dane – tym razem bez nich, czekamy na telefon (jednorazowo)
+      ustawienia::zapisz_liczbe("bez_sesji", 0);
+      zapisany.clear();
+      sterownik::stan_sieci("wybierz w Spotify");
+      BELL_LOG(info, "cspot", "Start bez sesji - czekam na wybór urządzenia w telefonie");
+    }
     if (!zapisany.empty()) {
       try {
         blob->loadJson(zapisany);
@@ -399,6 +407,9 @@ class CSpotTask {
     }
     // jak go-librespot: nazwa kanoniczna z APWelcome; dane zapisujemy tylko po logowaniu z telefonu
     // (APWelcome.reusable_auth_credentials), przy zapisanych danych zostają te same
+    cspot::nazwaLogowania = blob->getUserName();          // diagnostyka /api/token
+    cspot::typDanychTelefonu = (int)blob->authType;
+    cspot::typDanychAp = ctx->session->reusableType;
     if (!ctx->session->canonicalUsername.empty()) ctx->config.username = ctx->session->canonicalUsername;
     if (zTelefonu) {
       blob->authType = 1;                 // AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS

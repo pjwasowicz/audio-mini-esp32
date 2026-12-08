@@ -69,6 +69,8 @@ test("version 2.7.1, resolverVersion 0, scope jak w librespot",
      (info.get("version"), info.get("resolverVersion"), info.get("scope")) ==
      ("2.7.1", "0", "streaming,client-authorization-universal"))
 test("availability puste", info.get("availability") == "", info.get("availability"))
+test("clientID keymaster (jak go-librespot; bez niego login5 odrzuca dane z telefonu)",
+     info.get("clientID") == "65b708073fc0480ea92a077233ca87bd", info.get("clientID"))
 test("deviceID: 40 znaków hex", re.fullmatch(r"[0-9a-f]{40}", info.get("deviceID", "")) is not None,
      info.get("deviceID"))
 test("publicKey: 96 bajtów (DH 768 bit)", len(base64.b64decode(info.get("publicKey", ""))) == 96)

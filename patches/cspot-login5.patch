@@ -1,8 +1,8 @@
 diff --git a/cspot/include/AccessKeyFetcher.h b/cspot/include/AccessKeyFetcher.h
-index 85f44bb..6b66cb3 100644
+index 85f44bb..9e8d8e6 100644
 --- a/cspot/include/AccessKeyFetcher.h
 +++ b/cspot/include/AccessKeyFetcher.h
-@@ -4,13 +4,23 @@
+@@ -4,13 +4,26 @@
  #include <functional>  // for function
  #include <memory>      // for shared_ptr
  #include <string>      // for string
@@ -16,6 +16,9 @@ index 85f44bb..6b66cb3 100644
  
 +// diagnostyka tokenu (panel /api/token): stan jako JSON i wymuszenie odnowienia w osobnym zadaniu
 +std::string stanTokenu();
++// diagnostyka logowania (ustawia main.cpp): nazwa z telefonu/NVS, rodzaj danych z telefonu i z APWelcome
++extern std::string nazwaLogowania;
++extern int typDanychTelefonu, typDanychAp;
 +bool wymusOdnowienieTokenu();
 +void obsluzWymuszenieTokenu();   // wywołuje pętla wątku cspot
 +
@@ -26,7 +29,7 @@ index 85f44bb..6b66cb3 100644
  
    /**
    * @brief Checks if key is expired
-@@ -30,11 +40,21 @@ class AccessKeyFetcher {
+@@ -30,11 +43,21 @@ class AccessKeyFetcher {
    */
    void updateAccessKey();
  
@@ -50,10 +53,10 @@ index 85f44bb..6b66cb3 100644
  };
  }  // namespace cspot
 diff --git a/cspot/src/AccessKeyFetcher.cpp b/cspot/src/AccessKeyFetcher.cpp
-index 2d9783d..09e056a 100644
+index 2d9783d..f426682 100644
 --- a/cspot/src/AccessKeyFetcher.cpp
 +++ b/cspot/src/AccessKeyFetcher.cpp
-@@ -1,139 +1,394 @@
+@@ -1,139 +1,410 @@
 +// Token dostępu (login5) jak w go-librespot (login5/login5.go, session/client_token.go):
 +// - Client-Token z https://clienttoken.spotify.com/v1/clienttoken (client_id keymaster, device_id, dane platformy),
 +// - login5 https://login5.spotify.com/v3/login: pierwszy raz danymi z logowania do AP (APWelcome
@@ -103,39 +106,45 @@ index 2d9783d..09e056a 100644
  
 -static std::string CLIENT_ID =
 -    "65b708073fc0480ea92a077233ca87bd";  // Spotify web client's client id
+-
+-static std::string SCOPES =
+-    "streaming,user-library-read,user-library-modify,user-top-read,user-read-"
+-    "recently-played";  // Required access scopes
+-
+-AccessKeyFetcher::AccessKeyFetcher(std::shared_ptr<cspot::Context> ctx)
+-    : ctx(ctx) {}
+-
+-bool AccessKeyFetcher::isExpired() {
+-  if (accessKey.empty()) {
+-    return true;
 +// keymaster, jak librespot.ClientIdHex w go-librespot: dane logowania są związane z tym identyfikatorem
 +static const std::string CLIENT_ID = "65b708073fc0480ea92a077233ca87bd";
 +static const std::string CLIENT_VERSION = "0.6.0.gcspot000";   // jak SpotifyLikeClientVersion()
 +static const std::string USER_AGENT = "cspot-audioesp/2.6";
- 
--static std::string SCOPES =
--    "streaming,user-library-read,user-library-modify,user-top-read,user-read-"
--    "recently-played";  // Required access scopes
++
 +std::atomic<bool> cspot::daneLogowaniaOdrzucone{false};
- 
--AccessKeyFetcher::AccessKeyFetcher(std::shared_ptr<cspot::Context> ctx)
--    : ctx(ctx) {}
++
 +// diagnostyka: bieżący obiekt i wyniki ostatnich prób (panel /api/token)
 +static AccessKeyFetcher* biezacy = nullptr;
 +static std::atomic<int> odnowieniaOk{0}, odnowieniaBlad{0}, ostatniWynik{-2};
 +static std::atomic<int> ostatnieZrodlo{0};   // 1 = dane z sesji AP, 2 = dane z login5
 +static std::atomic<bool> wymuszaniePending{false};
- 
--bool AccessKeyFetcher::isExpired() {
--  if (accessKey.empty()) {
--    return true;
--  }
++std::string cspot::nazwaLogowania;
++int cspot::typDanychTelefonu = -1, cspot::typDanychAp = -1;
++static std::string ostatniaNazwa;   // nazwa wysłana do login5 w ostatniej próbie
++
 +// ── minimalny protobuf ───────────────────────────────────────────────────────────────────────────
 +namespace {
 +using Bufor = std::vector<uint8_t>;
- 
--  if (ctx->timeProvider->getSyncedTimestamp() > expiresAt) {
--    return true;
++
 +void varint(Bufor& o, uint64_t v) {
 +  while (v >= 0x80) {
 +    o.push_back((uint8_t)(v | 0x80));
 +    v >>= 7;
-+  }
+   }
+-
+-  if (ctx->timeProvider->getSyncedTimestamp() > expiresAt) {
+-    return true;
 +  o.push_back((uint8_t)v);
 +}
 +void klucz(Bufor& o, int pole, int typ) { varint(o, ((uint64_t)pole << 3) | typ); }
@@ -493,7 +502,16 @@ index 2d9783d..09e056a 100644
 +  } else {
 +    // pierwsze logowanie: dane z APWelcome (reusable_auth_credentials) i nazwa kanoniczna
 +    ostatnieZrodlo = 1;
++    CSPOT_LOG(info, "login5: nazwa AP '%s', z telefonu/NVS '%s', dane %u B, typ telefon %d, typ AP %d",
++              ctx->config.username.c_str(), nazwaLogowania.c_str(), (unsigned)ctx->config.authData.size(),
++              typDanychTelefonu, typDanychAp);
++    ostatniaNazwa = ctx->config.username;
 +    wynik = login5(ctx->config.username, ctx->config.authData);
++    if (wynik == 1 && !nazwaLogowania.empty() && nazwaLogowania != ctx->config.username) {
++      CSPOT_LOG(error, "login5: odrzucone z nazwą kanoniczną, próba z nazwą z telefonu");
++      ostatniaNazwa = nazwaLogowania;
++      wynik = login5(nazwaLogowania, ctx->config.authData);
++    }
 +  }
 +  ostatniWynik = wynik;
 +  (wynik == 0 ? odnowieniaOk : odnowieniaBlad)++;
@@ -510,17 +528,15 @@ index 2d9783d..09e056a 100644
 +  }
 +  keyPending = false;
 +}
- 
--    // Free up allocated memory for response
--    pb_release(LoginResponse_fields, &loginResponse);
++
 +// ── diagnostyka ──────────────────────────────────────────────────────────────────────────────────
 +void AccessKeyFetcher::wymus() {
 +  tokenNieWczesniej = {};
 +  updateAccessKey();
 +}
  
--    retryCount--;
--  } while (retryCount >= 0 && !success);
+-    // Free up allocated memory for response
+-    pb_release(LoginResponse_fields, &loginResponse);
 +std::string cspot::stanTokenu() {
 +  auto* f = biezacy;
 +  long long zostalo = -1;
@@ -530,23 +546,29 @@ index 2d9783d..09e056a 100644
 +    daneLogin5 = !f->login5Dane.empty();
 +    if (jest) zostalo = (f->expiresAt - f->ctx->timeProvider->getSyncedTimestamp()) / 1000;
 +  }
-+  char b[320];
++  char b[640];
 +  snprintf(b, sizeof b,
 +           "{\"sesja\":%s,\"token\":%s,\"wazny_s\":%lld,\"dane_login5\":%s,\"client_token\":%s,"
-+           "\"zrodlo\":\"%s\",\"wynik\":%d,\"ok\":%d,\"bledy\":%d,\"w_toku\":%s}",
++           "\"zrodlo\":\"%s\",\"wynik\":%d,\"ok\":%d,\"bledy\":%d,\"w_toku\":%s,"
++           "\"nazwa_ap\":\"%s\",\"nazwa_telefon\":\"%s\",\"nazwa_login5\":\"%s\",\"dane_ap_B\":%u,"
++           "\"typ_telefon\":%d,\"typ_ap\":%d}",
 +           f ? "true" : "false", jest ? "true" : "false", zostalo, daneLogin5 ? "true" : "false",
 +           (f && !f->clientToken.empty()) ? "true" : "false",
 +           ostatnieZrodlo == 2 ? "login5" : ostatnieZrodlo == 1 ? "ap" : "-", ostatniWynik.load(),
-+           odnowieniaOk.load(), odnowieniaBlad.load(), wymuszaniePending ? "true" : "false");
++           odnowieniaOk.load(), odnowieniaBlad.load(), wymuszaniePending ? "true" : "false",
++           f ? f->ctx->config.username.c_str() : "", nazwaLogowania.c_str(), ostatniaNazwa.c_str(),
++           f ? (unsigned)f->ctx->config.authData.size() : 0u, typDanychTelefonu, typDanychAp);
 +  return b;
 +}
  
--  keyPending = false;
+-    retryCount--;
+-  } while (retryCount >= 0 && !success);
 +bool cspot::wymusOdnowienieTokenu() {
 +  if (!biezacy || wymuszaniePending.exchange(true)) return false;
 +  return true;   // wykona wątek cspot (obsluzWymuszenieTokenu) – HTTPS potrzebuje jego dużego stosu
 +}
-+
+ 
+-  keyPending = false;
 +void cspot::obsluzWymuszenieTokenu() {
 +  if (!wymuszaniePending) return;
 +  if (biezacy) biezacy->wymus();
