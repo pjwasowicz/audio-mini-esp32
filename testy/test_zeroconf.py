@@ -65,9 +65,9 @@ brak = POLA_LIBRESPOT - info.keys()
 test("getInfo ma wszystkie pola librespot", not brak, brak)
 test("status 101 / OK / spotifyError 0",
      (info.get("status"), info.get("statusString"), info.get("spotifyError")) == (101, "OK", 0))
-test("version 2.7.1, resolverVersion 0, scope jak w librespot",
-     (info.get("version"), info.get("resolverVersion"), info.get("scope")) ==
-     ("2.7.1", "0", "streaming,client-authorization-universal"))
+test("version 2.9.0, resolverVersion 1, scope streaming (jak go-librespot)",
+     (info.get("version"), info.get("resolverVersion"), info.get("scope")) == ("2.9.0", "1", "streaming"))
+test("supported_capabilities = 1", info.get("supported_capabilities") == 1)
 test("availability puste", info.get("availability") == "", info.get("availability"))
 test("clientID keymaster (jak go-librespot; bez niego login5 odrzuca dane z telefonu)",
      info.get("clientID") == "65b708073fc0480ea92a077233ca87bd", info.get("clientID"))

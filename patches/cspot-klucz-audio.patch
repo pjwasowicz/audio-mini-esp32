@@ -1,5 +1,5 @@
 diff --git a/cspot/include/TrackQueue.h b/cspot/include/TrackQueue.h
-index 8e2f0c3..43bfa90 100644
+index 8e2f0c3..f15d863 100644
 --- a/cspot/include/TrackQueue.h
 +++ b/cspot/include/TrackQueue.h
 @@ -30,6 +30,10 @@ struct TrackInfo {
@@ -13,34 +13,46 @@ index 8e2f0c3..43bfa90 100644
  class QueuedTrack {
   public:
    QueuedTrack(TrackReference& ref, std::shared_ptr<cspot::Context> ctx,
-@@ -78,6 +82,7 @@ class QueuedTrack {
+@@ -78,6 +82,10 @@ class QueuedTrack {
    std::shared_ptr<cspot::Context> ctx;
  
    uint64_t pendingMercuryRequest = 0;
 +  int probyKlucza = 0;   // ponowienia po odmowie z kodem 2 (limit zapytań)
++ public:
++  std::atomic<bool> wygasl{false};   // expire(): kolejka podmieniona (nowe polecenie Load z telefonu)
++ private:
    uint32_t pendingAudioKeyRequest = 0;
  
    std::vector<uint8_t> trackId, fileId, audioKey;
 diff --git a/cspot/src/TrackPlayer.cpp b/cspot/src/TrackPlayer.cpp
-index c96f2ec..a2823ad 100644
+index c96f2ec..22b40cb 100644
 --- a/cspot/src/TrackPlayer.cpp
 +++ b/cspot/src/TrackPlayer.cpp
-@@ -159,7 +159,12 @@ void TrackPlayer::runTask() {
+@@ -159,8 +159,20 @@ void TrackPlayer::runTask() {
      inFuture = trackOffset > 0;
  
      if (track->state != QueuedTrack::State::READY) {
 -      track->loadedSemaphore->twait(5000);
+-
 +      // czekamy, dopóki utwór się ładuje – przy odmowach klucza (limit) ponowienia trwają do ok. minuty;
 +      // przeskok po 5 s prosiłby o kolejne klucze i podtrzymywał limit
 +      for (int s = 0; s < 75 && !pendingReset && track->state != QueuedTrack::State::READY &&
 +                      track->state != QueuedTrack::State::FAILED;
 +           s++)
 +        track->loadedSemaphore->twait(1000);
- 
++
++      if (pendingReset || track->wygasl) {
++        // nowe polecenie z telefonu w trakcie ładowania: stary utwór porzucamy bez zgłaszania końca
++        // (eofCallback przeskoczyłby pierwszy utwór nowej kolejki)
++        CSPOT_LOG(info, "Track replaced by new queue, not skipping");
++        track = nullptr;
++        continue;
++      }
        if (track->state != QueuedTrack::State::READY) {
          CSPOT_LOG(error, "Track failed to load, skipping it");
+         this->eofCallback();
 diff --git a/cspot/src/TrackQueue.cpp b/cspot/src/TrackQueue.cpp
-index 26ec0a2..f68fcab 100644
+index 26ec0a2..e802bf7 100644
 --- a/cspot/src/TrackQueue.cpp
 +++ b/cspot/src/TrackQueue.cpp
 @@ -2,6 +2,8 @@
@@ -116,3 +128,11 @@ index 26ec0a2..f68fcab 100644
          }
          updateSemaphore->give();
        });
+@@ -313,6 +352,7 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
+ }
+ 
+ void QueuedTrack::expire() {
++  wygasl = true;   // unieważniony przy podmianie kolejki – to nie błąd ładowania
+   if (state != State::QUEUED) {
+     state = State::FAILED;
+     loadedSemaphore->give();

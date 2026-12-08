@@ -15,6 +15,7 @@ laduj cspot/cspot "$PWD/patches/cspot-login-mac.patch"
 laduj cspot/cspot "$PWD/patches/cspot-mercury-stabilnosc.patch"   # stos 16 KB, ping od startu, blokada map
 laduj cspot/cspot "$PWD/patches/cspot-klucz-audio.patch"   # odstępy i ponawianie klucza audio przy limicie Spotify
 laduj cspot/cspot "$PWD/patches/cspot-login5.patch"   # token login5: client_id keymaster, przerwy po błędach, odrzucone dane
+laduj cspot/cspot "$PWD/patches/cspot-ping.patch"   # świeży stan do Spotify po getInfo i co 15 s, odpowiedź na Hello, wszystkie capabilities (cspot PR #179)
 laduj cspot/cspot/bell "$PWD/patches/bell-civetweb-threads.patch"
 laduj cspot/cspot/bell "$PWD/patches/bell-bufor-audio.patch"   # bufor pełny w CentralAudioBuffer, zapis za tablicą w FadeEffect
 laduj cspot/cspot/bell "$PWD/patches/bell-http-accept.patch"   # bez podwójnego Accept (clienttoken Spotify)

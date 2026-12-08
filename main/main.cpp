@@ -155,6 +155,10 @@ static void czas() {
 // ── Spotify ──────────────────────────────────────────────────────────────────────────────────────────
 static std::atomic<bool> sesjaAktywna = false;
 static std::atomic<int64_t> ostatniPakiet{0};
+// „ping” stanu do Spotify (SpircHandler::ping): po getInfo z telefonu i co PING_MS w trakcie sesji
+static std::atomic<bool> pingSpotify{false};
+static int64_t ostatniPing = 0;
+static constexpr int64_t PING_MS = 15000;
 static constexpr int64_t CISZA_MS = 30000;       // tyle po przekroczeniu limitu pingów cspot (2 min + 5 s)
 
 // Zapis do flash z wątku serwera WWW (stos w PSRAM) kończy się wywrotką – zapis robi to zadanie
@@ -261,12 +265,18 @@ class CSpotTask {
       j["availability"] = "";
       // jak go-librespot: telefon tworzy dane logowania dla tego client_id; bez niego login5 (keymaster) je odrzuca
       j["clientID"] = "65b708073fc0480ea92a077233ca87bd";
+      // pozostałe pola jak w go-librespot (zeroconf/json.go)
+      j["version"] = "2.9.0";
+      j["resolverVersion"] = "1";
+      j["scope"] = "streaming";
+      j["supported_capabilities"] = 1;
       std::lock_guard<std::mutex> l(zeroconfMtx);
       j["activeUser"] = aktywnyUzytkownik;
       return j.dump();
     };
     server->registerGet("/spotify_info", [server, info](struct mg_connection* conn) {
       BELL_LOG(info, "cspot", "zeroconf getInfo od %s", mg_get_request_info(conn)->remote_addr);
+      if (sesjaAktywna) pingSpotify = true;   // telefon sprawdza urządzenie – od razu świeży stan
       return server->makeJsonResponse(info());
     });
     server->registerPost("/spotify_info", [server, blob, info, &gotBlob](struct mg_connection* conn) {
@@ -451,6 +461,10 @@ class CSpotTask {
         if (!ctx->session->triggerTimeout()) ostatniPakiet = teraz_ms();   // serwer pinguje co 2 min
         wykonajPolecenia();
         cspot::obsluzWymuszenieTokenu();  // /api/token POST: odnowienie tokenu na tym wątku (duży stos)
+        if (pingSpotify.exchange(false) || teraz_ms() - ostatniPing > PING_MS) {
+          ostatniPing = teraz_ms();
+          handler->ping();
+        }
       }
     } catch (const std::exception& e) {
       BELL_LOG(error, "cspot", "Sesja przerwana: %s", e.what());
