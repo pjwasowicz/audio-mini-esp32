@@ -9,7 +9,7 @@ SHELL := /bin/bash
 IDF_PATH ?= $(HOME)/esp/esp-idf
 IDF := source $(IDF_PATH)/export.sh >/dev/null 2>&1 && idf.py $(if $(PORT),-p $(PORT))
 
-.PHONY: all build flash ota monitor wifi clean
+.PHONY: all build flash ota monitor wifi clean wydanie
 all: build
 
 build: sdkconfig.local cspot/.przygotowany
@@ -42,3 +42,16 @@ cspot/.przygotowany:
 
 clean:
 	rm -rf build sdkconfig
+
+# obraz do wydania na GitHubie: bez Wi-Fi z sdkconfig.local (sieć ustawia się z menu CONF), osobny katalog
+# build-wydanie/; wynik w wydanie/: pełny obraz do pierwszego wgrania przez USB i plik do aktualizacji przez Wi-Fi
+WERSJA := $(shell sed -n 's/^set(PROJECT_VER "\(.*\)")$$/\1/p' CMakeLists.txt)
+wydanie: cspot/.przygotowany
+	rm -rf build-wydanie wydanie && mkdir -p wydanie
+	source $(IDF_PATH)/export.sh >/dev/null 2>&1 && AUDIO_WYDANIE=1 idf.py -B build-wydanie \
+	  -D SDKCONFIG=build-wydanie/sdkconfig build
+	cd build-wydanie && source $(IDF_PATH)/export.sh >/dev/null 2>&1 && python -m esptool --chip esp32 merge_bin \
+	  -o ../wydanie/audioesp-$(WERSJA)-pelny.bin @flash_args
+	cp build-wydanie/audioesp.bin wydanie/audioesp-$(WERSJA)-ota.bin
+	cd wydanie && shasum -a 256 *.bin > SHA256SUMS.txt
+

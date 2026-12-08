@@ -200,6 +200,47 @@ only switches over once the upload is complete and checked, so a dropped connect
 changes nothing. There's no automatic way back, though: if the new version doesn't start properly, you
 need the USB cable again.
 
+### Flashing a ready-made release
+
+If you don't want to build it yourself, download the files from the
+[Releases](https://github.com/pjwasowicz/audio-mini-esp32/releases) page. Each release has two:
+
+- `audioesp-X.Y-pelny.bin`: the whole flash image, for the first time, over USB.
+- `audioesp-X.Y-ota.bin`: only the program, for updating a box that already runs Audio mini, over Wi-Fi.
+
+The release image has no Wi-Fi network built in. After flashing, set it up from the knob menu
+(`CONF`, see "Connecting to your Wi-Fi" above). It needs an ESP32 module with PSRAM (WROVER); on a
+WROOM board everything except Spotify works.
+
+**First time, over USB.** The easiest way is in the browser: open
+[Espressif's web flasher](https://espressif.github.io/esptool-js/) in Chrome or Edge, click
+"Connect", pick the board's serial port, add `audioesp-X.Y-pelny.bin` at address `0x0` and click
+"Program". From the command line it's:
+
+```bash
+pip install esptool
+esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 write_flash 0x0 audioesp-X.Y-pelny.bin
+```
+
+On Windows the port is something like `COM3`, on Linux `/dev/ttyUSB0`. If the board doesn't respond,
+hold the BOOT button while it connects. The full image wipes the saved settings (Wi-Fi, the Spotify
+login, volume), so use it only for the first flash or to start from scratch.
+
+**Later updates, over Wi-Fi.** Send the `-ota.bin` file to the box, using its address from your router:
+
+```bash
+curl --data-binary @audioesp-X.Y-ota.bin -H "Content-Type: application/octet-stream" \
+  http://192.168.1.130:8080/api/aktualizacja
+```
+
+The display counts the upload up (`U 12`, `U 45`, …), then the box restarts with the new version and
+keeps all its settings. The release image has no update password, so anyone on your home network could
+send it a program; if that matters to you, build it yourself with `CONFIG_AUDIO_OTA_HASLO` set.
+
+`SHA256SUMS.txt` holds checksums of the files, if you want to check the download
+(`shasum -a 256 -c SHA256SUMS.txt`). To make the release files yourself, run `make wydanie`; they end up
+in `wydanie/`.
+
 ## Under the hood
 
 The Spotify part isn't mine. It comes from [cspot](https://github.com/feelfreelinux/cspot), an
@@ -224,9 +265,46 @@ of music, and switching off a sound-processing step that touched every sample ev
 anything during the pause fade-out. The chip was spending a lot of time on it, and decoding barely kept
 up.
 
+### Logging in to Spotify and staying connected
+
+In December 2026 the box connected but played nothing, then lost the connection after a few hours, and
+later an iPhone kept taking the music back. There were several separate causes. I fixed most of them by
+copying what [go-librespot](https://github.com/devgianlu/go-librespot) does, because it is kept up to
+date with Spotify's changes and cspot is not.
+
+- **No music at all.** To download a song the box needs a token from Spotify's login5 server. The app ID
+  in the code had been changed to a different one, so login5 refused every request. It is back to the
+  same ID librespot uses.
+- **Saved login stopped working.** The box saved a new copy of its login every time it connected, and
+  for a while it also deleted the saved login when something went wrong. Now, like go-librespot, it
+  saves the login only once, when you pick the box on your phone, and never deletes it.
+- **Music stopped after about 9 hours.** cspot renewed the token with the same login data every time,
+  and every 30 minutes because it ignored how long the token was valid. Spotify eventually refused that
+  data. Now it renews with the data login5 sends back each time, sends a "client token" header and
+  solves login5's small proof-of-work puzzle (hashcash), all like go-librespot. It has since played for
+  more than 10 hours without a break. Along the way: the HTTP library sent two `Accept` headers, and
+  Spotify's server read the first one and answered with nothing.
+- **Picking the box on a phone gave silence.** The phone creates the login data for the app ID that the
+  box announces in its local-network answer. Without that field the phone made data for a different app,
+  which the Spotify servers half accepted: the box connected, but login5 refused it. The field is back.
+  If the saved login stops working, the box now starts without a session, so the phone has to send a
+  fresh login instead of just moving the music to a box that can't play.
+- **The first song after picking the box was skipped.** The player grabbed the old song a moment before
+  the new queue arrived, took it as a failed download and told Spotify the song had ended.
+- **An iPhone 16 took the music back when locked.** An iPhone 14 didn't. cspot tells Spotify what the
+  device can do: 9 entries, but the count was hard-coded to 8, so the last one, the list of things it can
+  play, was always missing. When the screen locks, the newer Spotify app checks the device, decides it
+  can't play anything and takes the music back. The same fix is in newer cspot
+  ([PR #179](https://github.com/feelfreelinux/cspot/pull/179)).
+
+The box can only be logged in to one Spotify account at a time. When someone else picks it on their
+phone, it restarts with their account. That is expected, not a bug.
+
 If you want to poke at it: the web page uses a small JSON API (`/api/status`, `/api/system`,
-`/api/wejscie`, `/api/strojenie`, `/api/resety`). `/api/resety` lists the last ten restarts and why they
-happened. Without it I would not have found the bugs above.
+`/api/wejscie`, `/api/strojenie`, `/api/resety`, `/api/log`, `/api/token`). `/api/resety` lists the last
+ten restarts and why they happened. Without it I would not have found the bugs above. `/api/log` shows
+the last 100 log lines, and `/api/token` shows the state of the Spotify login (a `POST` to it renews the
+token once, for testing).
 
 The full story of each bug, with the code and the fix, is in [docs/cspot-bledy.md](docs/cspot-bledy.md).
 
@@ -437,6 +515,48 @@ dopiero wtedy, gdy przyszła w całości i jest sprawdzona, więc przerwane poł
 psuje. Nie ma za to automatycznego powrotu: jeśli nowa wersja nie wystartuje poprawnie, potrzebny jest
 znowu kabel USB.
 
+### Wgrywanie gotowego wydania
+
+Jeśli nie chcesz kompilować sam, pobierz pliki ze strony
+[Releases](https://github.com/pjwasowicz/audio-mini-esp32/releases). Każde wydanie ma dwa:
+
+- `audioesp-X.Y-pelny.bin`: cały obraz pamięci, do pierwszego wgrania przez USB.
+- `audioesp-X.Y-ota.bin`: sam program, do aktualizacji przez Wi-Fi urządzenia, które już ma Audio mini.
+
+Obraz z wydania nie ma wpisanej sieci Wi-Fi. Po wgraniu ustawiasz ją z menu gałki (`CONF`, opis
+wyżej w „Połączenie z Twoim Wi-Fi”). Potrzebny jest moduł ESP32 z PSRAM (WROVER); na płytce z WROOM
+działa wszystko poza Spotify.
+
+**Pierwszy raz, przez USB.** Najprościej w przeglądarce: otwórz
+[narzędzie Espressif](https://espressif.github.io/esptool-js/) w Chrome albo Edge, kliknij „Connect”,
+wybierz port płytki, dodaj `audioesp-X.Y-pelny.bin` pod adresem `0x0` i kliknij „Program”. Z wiersza
+poleceń:
+
+```bash
+pip install esptool
+esptool --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 write_flash 0x0 audioesp-X.Y-pelny.bin
+```
+
+Na Windows port to np. `COM3`, na Linuksie `/dev/ttyUSB0`. Jeśli płytka nie odpowiada, przytrzymaj
+przycisk BOOT w czasie łączenia. Pełny obraz kasuje zapisane ustawienia (Wi-Fi, logowanie Spotify,
+głośność), więc używaj go tylko przy pierwszym wgraniu albo żeby zacząć od zera.
+
+**Kolejne aktualizacje, przez Wi-Fi.** Wyślij plik `-ota.bin` na adres urządzenia z listy w routerze:
+
+```bash
+curl --data-binary @audioesp-X.Y-ota.bin -H "Content-Type: application/octet-stream" \
+  http://192.168.1.130:8080/api/aktualizacja
+```
+
+Wyświetlacz odlicza wysyłanie (`U 12`, `U 45`, …), potem urządzenie restartuje się z nową wersją
+i zachowuje wszystkie ustawienia. Obraz z wydania nie ma hasła do aktualizacji, więc każdy w Twojej
+sieci domowej mógłby wgrać mu program. Jeśli to dla Ciebie ważne, skompiluj go sam z ustawionym
+`CONFIG_AUDIO_OTA_HASLO`.
+
+`SHA256SUMS.txt` zawiera sumy kontrolne plików, gdybyś chciał sprawdzić pobrane pliki
+(`shasum -a 256 -c SHA256SUMS.txt`). Pliki wydania zrobisz sam poleceniem `make wydanie`; trafiają do
+`wydanie/`.
+
 ## Pod spodem
 
 Część od Spotify nie jest moja. To [cspot](https://github.com/feelfreelinux/cspot), otwarty klient
@@ -461,9 +581,46 @@ muzyki, i wyłączenie przetwarzania dźwięku, które obrabiało każdą próbk
 potrzebne tylko przy wyciszaniu na pauzę. Procesor tracił na nie sporo czasu i dekodowanie ledwo
 nadążało.
 
+### Logowanie do Spotify i stabilne połączenie
+
+W grudniu 2026 urządzenie łączyło się, ale nic nie grało, potem traciło połączenie po kilku godzinach,
+a na koniec iPhone zabierał muzykę z powrotem. Przyczyn było kilka. Większość naprawiłem, przenosząc
+rozwiązania z [go-librespot](https://github.com/devgianlu/go-librespot), bo on nadąża za zmianami
+Spotify, a cspot nie.
+
+- **W ogóle nie grało.** Żeby pobrać utwór, urządzenie potrzebuje tokenu z serwera login5 Spotify.
+  Identyfikator aplikacji w kodzie został zmieniony na inny i login5 odrzucał każde zapytanie. Wrócił
+  ten sam identyfikator, którego używa librespot.
+- **Zapisane logowanie przestawało działać.** Urządzenie zapisywało nową kopię danych przy każdym
+  połączeniu, a przez pewien czas kasowało je, gdy coś poszło nie tak. Teraz, jak go-librespot, zapisuje
+  dane tylko raz, gdy wybierzesz je w telefonie, i nigdy ich nie kasuje.
+- **Muzyka stawała po około 9 godzinach.** cspot odnawiał token zawsze tymi samymi danymi i to co 30
+  minut, bo ignorował, jak długo token jest ważny. Spotify w końcu te dane odrzucał. Teraz token odnawia
+  się danymi, które login5 odsyła za każdym razem. Urządzenie wysyła też nagłówek „client token”
+  i rozwiązuje małe zadanie obliczeniowe login5 (hashcash), wszystko jak w go-librespot. Od tej zmiany
+  grało ponad 10 godzin bez przerwy. Po drodze wyszło, że biblioteka HTTP wysyłała dwa nagłówki
+  `Accept`, a serwer Spotify brał pierwszy i nic nie odpowiadał.
+- **Wybranie urządzenia w telefonie dawało ciszę.** Telefon tworzy dane logowania dla aplikacji, którą
+  urządzenie podaje w odpowiedzi w sieci lokalnej. Bez tego pola telefon robił dane dla innej aplikacji,
+  które serwery Spotify przyjmowały tylko w połowie: urządzenie się łączyło, ale login5 je odrzucał.
+  Pole wróciło. Gdy zapisane logowanie przestanie działać, urządzenie startuje bez sesji, więc telefon
+  musi wysłać nowe dane, zamiast tylko przenieść muzykę na urządzenie, które nie może grać.
+- **Pierwszy utwór po wybraniu urządzenia był pomijany.** Odtwarzacz łapał stary utwór chwilę przed
+  nadejściem nowej kolejki, uznawał go za nieudany i zgłaszał Spotify koniec utworu.
+- **iPhone 16 zabierał muzykę po zablokowaniu ekranu.** iPhone 14 tego nie robił. cspot podaje Spotify,
+  co urządzenie umie: 9 pozycji, ale licznik był wpisany na sztywno jako 8, więc ostatnia, czyli lista
+  tego, co urządzenie potrafi odtworzyć, zawsze ginęła. Przy blokadzie nowsza aplikacja Spotify sprawdza
+  urządzenie, uznaje, że nic nie zagra, i przejmuje muzykę. Ta sama poprawka jest w nowszym cspot
+  ([PR #179](https://github.com/feelfreelinux/cspot/pull/179)).
+
+Urządzenie może być zalogowane tylko na jedno konto Spotify naraz. Gdy ktoś inny wybierze je w swoim
+telefonie, restartuje się z jego kontem. To normalne, a nie błąd.
+
 Jeśli chcesz pogrzebać: strona WWW korzysta z małego API w JSON (`/api/status`, `/api/system`,
-`/api/wejscie`, `/api/strojenie`, `/api/resety`). `/api/resety` pokazuje dziesięć ostatnich restartów
-z przyczyną. Bez niego tych błędów bym nie znalazł.
+`/api/wejscie`, `/api/strojenie`, `/api/resety`, `/api/log`, `/api/token`). `/api/resety` pokazuje
+dziesięć ostatnich restartów z przyczyną. Bez niego tych błędów bym nie znalazł. `/api/log` pokazuje
+ostatnie 100 linii logu, a `/api/token` stan logowania do Spotify (`POST` na ten adres raz odnawia
+token, do testów).
 
 Dokładny opis każdego błędu, z kodem i poprawką, jest w [docs/cspot-bledy.md](docs/cspot-bledy.md).
 
