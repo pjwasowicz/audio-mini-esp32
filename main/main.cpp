@@ -160,6 +160,15 @@ static constexpr int64_t CISZA_MS = 30000;       // tyle po przekroczeniu limitu
 // Zapis do flash z wątku serwera WWW (stos w PSRAM) kończy się wywrotką – zapis robi to zadanie
 // (stos w pamięci wewnętrznej), potem restart.
 static std::string loginDoZapisu;
+static int64_t sesjaOd = 0;   // chwila startu sesji (ms), do rozróżnienia błędu tuż po starcie
+
+// dane z telefonu (zeroconf) zapisane do NVS przed restartem: znacznik "zeroconf", żeby po udanym
+// logowaniu do AP zapisać dane z APWelcome – jak go-librespot, który zapisuje je tylko po logowaniu z telefonu
+static std::string zDanychTelefonu(const std::string& json) {
+  auto j = nlohmann::json::parse(json);
+  j["zeroconf"] = true;
+  return j.dump();
+}
 
 // stan logowania dla zeroconf (jak w go-librespot): aktywny użytkownik w getInfo, konto w trakcie logowania
 static std::mutex zeroconfMtx;
@@ -205,12 +214,20 @@ static void straznik(void*) {
     if (wifiPoAwarii) wznow("Wi-Fi wróciło po przerwie");
     if (teraz_ms() - ostatniPakiet > CISZA_MS) wznow("brak sygnału od serwera Spotify");
     if (cspot::daneLogowaniaOdrzucone) {
-      // jak w librespot: nieważne dane logowania trzeba odnowić z telefonu – kasujemy je, po restarcie
-      // urządzenie nie ma aktywnego użytkownika, więc telefon przy wyborze wyśle nowe (addUser)
-      ustawienia::zapisz_login("");
-      sterownik::stan_sieci("wybierz w Spotify");
-      vTaskDelay(pdMS_TO_TICKS(3000));
-      wznow("login5 odrzucił dane logowania");
+      // jak go-librespot: danych nie kasujemy. Długo działająca sesja – łączymy od nowa zapisanymi danymi
+      // (nowe dane z AP, nowy login5). Tuż po starcie – zapisane dane nie działają: urządzenie zostaje bez
+      // aktywnego użytkownika i czeka na wybór w telefonie (addUser zastąpi dane i zrestartuje).
+      cspot::daneLogowaniaOdrzucone = false;
+      if (teraz_ms() - sesjaOd > 120000) {
+        wznow("login5 odrzucił dane sesji");
+      } else {
+        {
+          std::lock_guard<std::mutex> l(zeroconfMtx);
+          aktywnyUzytkownik.clear();
+        }
+        sterownik::stan_sieci("wybierz w Spotify");
+        BELL_LOG(error, "cspot", "login5 odrzuca zapisane dane - wybierz urządzenie w telefonie");
+      }
     }
   }
 }
@@ -227,6 +244,7 @@ class CSpotTask {
     mdns_hostname_set(CONFIG_AUDIO_HOSTNAME);
     mdns_instance_name_set(CONFIG_AUDIO_DEVICE_NAME);
     std::atomic<bool> gotBlob = false;
+    static bool zTelefonu = false;   // bieżące dane przyszły z telefonu (zeroconf), nie z NVS
     auto blob = std::make_shared<cspot::LoginBlob>(CONFIG_AUDIO_DEVICE_NAME);
     blob->setDeviceId(ustawienia::id_urzadzenia(blob->getDeviceId()));   // stały (jak device_id w go-librespot)
 
@@ -304,9 +322,10 @@ class CSpotTask {
           std::lock_guard<std::mutex> l(zeroconfMtx);
           aktywnyUzytkownik.clear();
         }
-        loginDoZapisu = blob->toJson();  // nowa sesja: zapis i restart po odpowiedzi do telefonu
+        loginDoZapisu = zDanychTelefonu(blob->toJson());  // nowa sesja: zapis i restart po odpowiedzi
         restartZa(800);
       } else {
+        zTelefonu = true;
         gotBlob = true;
       }
       return server->makeJsonResponse(ODPOWIEDZ_OK);
@@ -319,6 +338,7 @@ class CSpotTask {
     if (!zapisany.empty()) {
       try {
         blob->loadJson(zapisany);
+        zTelefonu = nlohmann::json::parse(zapisany).value("zeroconf", false);
         {
           std::lock_guard<std::mutex> l(zeroconfMtx);
           logujacySie = blob->getUserName();   // telefon z tym samym kontem nie przerywa logowania
@@ -362,20 +382,37 @@ class CSpotTask {
       BELL_LOG(error, "cspot", "Logowanie odrzucone: %s", e.what());
     }
     if (ctx->config.authData.empty()) {
-      // zapisane dane nieważne (np. zmiana hasła) – czekamy na wybór urządzenia w telefonie
-      ustawienia::zapisz_login("");
+      // jak go-librespot: zapisanych danych nie kasujemy; czekamy na wybór urządzenia w telefonie,
+      // nowe dane zastępują stare i program startuje od nowa
+      BELL_LOG(error, "cspot", "Serwer odrzucił logowanie - wybierz urządzenie w telefonie");
       sterownik::stan_sieci("wybierz w Spotify");
-      BELL_SLEEP_MS(3000);
-      wznow("zapisane logowanie nieważne");
+      {
+        std::lock_guard<std::mutex> l(zeroconfMtx);
+        logujacySie.clear();
+        aktywnyUzytkownik.clear();
+      }
+      gotBlob = false;
+      while (!gotBlob) BELL_SLEEP_MS(500);
+      loginDoZapisu = zDanychTelefonu(blob->toJson());
+      restartZa(800);
+      while (true) BELL_SLEEP_MS(1000);
     }
-    // token wielokrotnego użytku od Spotify zastępuje dane z telefonu
-    blob->authType = 1;                   // AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS
-    blob->authData = ctx->config.authData;
-    ustawienia::zapisz_login(blob->toJson());
+    // jak go-librespot: nazwa kanoniczna z APWelcome; dane zapisujemy tylko po logowaniu z telefonu
+    // (APWelcome.reusable_auth_credentials), przy zapisanych danych zostają te same
+    if (!ctx->session->canonicalUsername.empty()) ctx->config.username = ctx->session->canonicalUsername;
+    if (zTelefonu) {
+      blob->authType = 1;                 // AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS
+      blob->authData = ctx->config.authData;
+      ustawienia::zapisz_login(nlohmann::json{{"username", ctx->config.username},
+                                              {"authType", 1},
+                                              {"authData", nlohmann::json::parse(blob->toJson())["authData"]}}
+                                   .dump());
+      BELL_LOG(info, "cspot", "Zapisano dane logowania z telefonu (%s)", ctx->config.username.c_str());
+    }
     {
       std::lock_guard<std::mutex> l(zeroconfMtx);
       logujacySie.clear();
-      aktywnyUzytkownik = blob->getUserName();
+      aktywnyUzytkownik = ctx->config.username;
     }
 
     auto handler = std::make_shared<cspot::SpircHandler>(ctx);
@@ -385,6 +422,7 @@ class CSpotTask {
     ostatniPakiet = teraz_ms();
     wifiPoAwarii = false;
     sesjaAktywna = true;
+    sesjaOd = teraz_ms();
     xTaskCreate(straznik, "straznik", 3072, nullptr, 4, nullptr);
 
     sterownik::Spotify s;
@@ -401,6 +439,7 @@ class CSpotTask {
         ctx->session->handlePacket();     // czeka na pakiet najwyżej 200 ms
         if (!ctx->session->triggerTimeout()) ostatniPakiet = teraz_ms();   // serwer pinguje co 2 min
         wykonajPolecenia();
+        cspot::obsluzWymuszenieTokenu();  // /api/token POST: odnowienie tokenu na tym wątku (duży stos)
       }
     } catch (const std::exception& e) {
       BELL_LOG(error, "cspot", "Sesja przerwana: %s", e.what());

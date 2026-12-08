@@ -6,6 +6,7 @@
 
 #include "BellHTTPServer.h"
 #include "Dziennik.h"
+#include "AccessKeyFetcher.h"
 #include "LogPamiec.h"
 #include "Sterownik.h"
 #include "civetweb.h"
@@ -53,6 +54,13 @@ void rejestruj(std::shared_ptr<bell::BellHTTPServer> s) {
   s->registerGet("/api/status", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(sterownik::json_status()); });
   s->registerGet("/api/wejscie", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(sterownik::json_wejscie()); });
   s->registerGet("/api/system", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(sterownik::json_system()); });
+  // token login5: stan i wymuszone odnowienie (jak po wygaśnięciu – dane z poprzedniej odpowiedzi login5)
+  s->registerGet("/api/token", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(cspot::stanTokenu()); });
+  s->registerPost("/api/token", [w](struct mg_connection*) {
+    bool start = cspot::wymusOdnowienieTokenu();
+    return w.lock()->makeJsonResponse(start ? R"({"ok":true,"opis":"odnawianie"})"
+                                            : R"({"ok":false,"opis":"brak sesji albo odnawianie w toku"})");
+  });
   s->registerGet("/api/log", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(log_pamiec::json()); });
   s->registerGet("/api/resety", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(dziennik::json()); });
 

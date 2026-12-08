@@ -17,6 +17,7 @@ laduj cspot/cspot "$PWD/patches/cspot-klucz-audio.patch"   # odstępy i ponawian
 laduj cspot/cspot "$PWD/patches/cspot-login5.patch"   # token login5: client_id keymaster, przerwy po błędach, odrzucone dane
 laduj cspot/cspot/bell "$PWD/patches/bell-civetweb-threads.patch"
 laduj cspot/cspot/bell "$PWD/patches/bell-bufor-audio.patch"   # bufor pełny w CentralAudioBuffer, zapis za tablicą w FadeEffect
+laduj cspot/cspot/bell "$PWD/patches/bell-http-accept.patch"   # bez podwójnego Accept (clienttoken Spotify)
 
 # generator protobuf w cspot potrzebuje modułów Pythona w środowisku ESP-IDF
 . "$IDF/export.sh" >/dev/null

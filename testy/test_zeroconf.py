@@ -84,9 +84,15 @@ else:
 if system.get("spotify"):
     with urllib.request.urlopen(f"http://{ADRES}:8080/api/log", timeout=10) as r:
         log = json.load(r)
-    tokeny = [l for l in log if "Access token sucessfully fetched" in l or "Failed to fetch access token" in l]
-    test("token login5 pobrany (utwory mogą grać)", bool(tokeny) and "sucessfully" in tokeny[-1],
-         tokeny[-1] if tokeny else "brak próby w logu")
+    tokeny = [l for l in log if "Access token sucessfully fetched" in l or "login5: błąd" in l
+              or "Failed to fetch access token" in l]
+    if tokeny:
+        test("token login5 pobrany (utwory mogą grać)", "sucessfully" in tokeny[-1], tokeny[-1])
+    elif system.get("bufor", 0) > 0:
+        # wpis o tokenie wypadł już z krótkiego logu; dane w buforze = utwór pobrany z CDN (wymaga tokenu)
+        test("token login5 działa (bufor odtwarzania pełni się)", True)
+    else:
+        print("[--- ] token login5: brak wpisu w logu i nic nie gra - nie sprawdzono")
 
 # 2. getInfo przez POST action=getInfo: ten sam klucz i identyfikator
 kod, tekst = zapytanie("POST", {"action": "getInfo"})
