@@ -1,5 +1,7 @@
 #include "SpotifyPlayer.h"
 
+#include <deque>
+
 #include <cstdint>      // for uint8_t
 #include <functional>   // for __base
 #include <memory>       // for shared_ptr, make_shared, make_unique
@@ -25,6 +27,11 @@
 namespace odtwarzacz {
 std::atomic<int> bufor_proc{0};
 std::atomic<uint32_t> przerwy{0};
+
+// skrót danych w buforze -> identyfikator utworu (QueuedTrack::identifier), żeby przy starcie utworu
+// powiedzieć cspot, który wpis kolejki naprawdę zaczął grać (cspot PR #179); kilka ostatnich wystarczy
+static std::mutex idMtx;
+static std::deque<std::pair<size_t, std::string>> idDlaHash;
 }  // namespace odtwarzacz
 
 SpotifyPlayer::SpotifyPlayer(std::unique_ptr<AudioSink> sink,
@@ -45,6 +52,13 @@ SpotifyPlayer::SpotifyPlayer(std::unique_ptr<AudioSink> sink,
   this->handler->getTrackPlayer()->setDataCallback(
       [this](uint8_t* data, size_t bytes, std::string_view trackId) {
         auto hash = std::hash<std::string_view>()(trackId);
+        {
+          std::lock_guard<std::mutex> l(odtwarzacz::idMtx);
+          if (odtwarzacz::idDlaHash.empty() || odtwarzacz::idDlaHash.back().first != hash) {
+            odtwarzacz::idDlaHash.emplace_back(hash, std::string(trackId));
+            if (odtwarzacz::idDlaHash.size() > 8) odtwarzacz::idDlaHash.pop_front();
+          }
+        }
 
         return this->centralAudioBuffer->writePCM(data, bytes, hash);
       });
@@ -156,7 +170,13 @@ void SpotifyPlayer::runTask() {
       } else {
         if (lastHash != chunk->trackHash) {
           lastHash = chunk->trackHash;
-          this->handler->notifyAudioReachedPlayback();
+          std::string id;
+          {
+            std::lock_guard<std::mutex> l(odtwarzacz::idMtx);
+            for (auto& p : odtwarzacz::idDlaHash)
+              if (p.first == chunk->trackHash) id = p.second;
+          }
+          this->handler->notifyAudioReachedPlayback(id);
           this->positionBaseMs = 0;
           this->playedBytes = 0;
         }
