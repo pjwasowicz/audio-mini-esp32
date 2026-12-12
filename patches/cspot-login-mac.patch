@@ -12,10 +12,20 @@ index 0a8bb00..bdc9548 100644
    std::string getUserName();
  
 diff --git a/cspot/include/Session.h b/cspot/include/Session.h
-index df7f03c..0001475 100644
+index df7f03c..ca4f61b 100644
 --- a/cspot/include/Session.h
 +++ b/cspot/include/Session.h
-@@ -27,6 +27,8 @@ class Session {
+@@ -1,7 +1,8 @@
+ #pragma once
+ 
+ #include <stdint.h>  // for uint8_t
+-#include <memory>    // for shared_ptr, unique_ptr
++#include <memory>
++#include <mutex>    // for shared_ptr, unique_ptr
+ #include <string>    // for string
+ #include <vector>    // for vector
+ 
+@@ -27,10 +28,24 @@ class Session {
  
   public:
    Session();
@@ -24,6 +34,22 @@ index df7f03c..0001475 100644
    ~Session();
  
    std::shared_ptr<cspot::ShannonConnection> shanConn;
+ 
++  // połączenie podmieniane przy ponownym łączeniu (wątek Mercury), a używane do wysyłania z innych wątków:
++  // kopia wskaźnika pod blokadą trzyma obiekt przy życiu do końca wysyłki (jak cspot PR #179, a2d201d)
++  std::shared_ptr<cspot::ShannonConnection> polaczenie() {
++    std::scoped_lock l(shanMutex);
++    return shanConn;
++  }
++  void ustawPolaczenie(std::shared_ptr<cspot::ShannonConnection> c) {
++    std::scoped_lock l(shanMutex);
++    shanConn = std::move(c);
++  }
++  std::mutex shanMutex;
++
+   void connect(std::unique_ptr<cspot::PlainConnection> connection);
+   void connectWithRandomAp();
+   void close();
 diff --git a/cspot/src/LoginBlob.cpp b/cspot/src/LoginBlob.cpp
 index 62c9df1..d960ad0 100644
 --- a/cspot/src/LoginBlob.cpp
@@ -95,10 +121,25 @@ index 1bff6cf..ce9aab4 100644
  }
  
 diff --git a/cspot/src/Session.cpp b/cspot/src/Session.cpp
-index 74bd063..90d8b32 100644
+index 74bd063..a165703 100644
 --- a/cspot/src/Session.cpp
 +++ b/cspot/src/Session.cpp
-@@ -75,7 +75,7 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
+@@ -48,11 +48,11 @@ void Session::connect(std::unique_ptr<cspot::PlainConnection> connection) {
+   CSPOT_LOG(debug, "Received shannon keys");
+ 
+   // Generates the public and priv key
+-  this->shanConn = std::make_shared<ShannonConnection>();
++  auto nowe = std::make_shared<ShannonConnection>();
+ 
+   // Init shanno-encrypted connection
+-  this->shanConn->wrapConnection(this->conn, challenges->shanSendKey,
+-                                 challenges->shanRecvKey);
++  nowe->wrapConnection(this->conn, challenges->shanSendKey, challenges->shanRecvKey);
++  ustawPolaczenie(nowe);
+ }
+ 
+ void Session::connectWithRandomAp() {
+@@ -75,17 +75,21 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
    authBlob = blob;
    // prepare authentication request proto
    auto data = challenges->prepareAuthPacket(blob->authData, blob->authType,
@@ -106,8 +147,15 @@ index 74bd063..90d8b32 100644
 +                                            blob->getDeviceId(), blob->username);
  
    // Send login request
-   this->shanConn->sendPacket(LOGIN_REQUEST_COMMAND, data);
-@@ -86,6 +86,8 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
+-  this->shanConn->sendPacket(LOGIN_REQUEST_COMMAND, data);
++  auto polacz = polaczenie();
++  if (!polacz) throw std::runtime_error("brak połączenia z serwerem");
++  polacz->sendPacket(LOGIN_REQUEST_COMMAND, data);
+ 
+-  auto packet = this->shanConn->recvPacket();
++  auto packet = polacz->recvPacket();
+   switch (packet.command) {
+     case AUTH_SUCCESSFUL_COMMAND: {
        APWelcome welcome;
        CSPOT_LOG(debug, "Authorization successful");
        pbDecode(welcome, APWelcome_fields, packet.data);

@@ -4,7 +4,7 @@ idf_component_register(
     SRCS ${SOURCES}
     INCLUDE_DIRS "."
     REQUIRES esp_wifi esp_netif esp_event esp_timer nvs_flash esp_driver_i2c esp_driver_pcnt esp_driver_gpio esp_driver_rmt esp_http_server app_update esp_app_format
-             esp_driver_i2s
+             esp_driver_i2s spi_flash esp_system
     EMBED_TXTFILES index.html
 )
 
@@ -19,3 +19,5 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../cspot/cspot" ${CMAKE_CURRENT_BINA
 
 target_link_libraries(${COMPONENT_LIB} PUBLIC cspot)
 target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu++20)
+# „czarna skrzynka” w Dziennik.cpp: zapis paniki do pamięci RTC przed zwykłą obsługą
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")

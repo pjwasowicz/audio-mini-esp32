@@ -8,5 +8,6 @@ namespace dziennik {
 void start();                        // po ustawienia::init(): dopisuje wpis o poprzednim resecie
 void powod(const char* opis);        // przed esp_restart(): powód zapamiętany w pamięci RTC do następnego startu
 std::string json();                  // [{"przyczyna":..,"powod":..,"dzialal_s":..}, ...] od najnowszego
+std::string json_panika();           // ostatnia panika: przyczyna, zadanie, pamięć, ślad wywołań (pc) albo null
 
 }  // namespace dziennik

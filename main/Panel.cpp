@@ -63,6 +63,7 @@ void rejestruj(std::shared_ptr<bell::BellHTTPServer> s) {
   });
   s->registerGet("/api/log", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(log_pamiec::json()); });
   s->registerGet("/api/resety", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(dziennik::json()); });
+  s->registerGet("/api/panika", [w](struct mg_connection*) { return w.lock()->makeJsonResponse(dziennik::json_panika()); });
 
   s->registerPost("/api/wejscie", [w](struct mg_connection* c) {
     auto j = cialo(c);
