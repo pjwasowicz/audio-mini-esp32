@@ -1,0 +1,126 @@
+--- a/cspot/include/CDNAudioFile.h
++++ b/cspot/include/CDNAudioFile.h
+@@ -82,6 +82,21 @@
+ 
+   bool enableRequestMargin = false;
+ 
++  // „zatkane” połączenie z CDN: po zgubionych pakietach jedno połączenie TCP potrafi zwolnić poniżej
++  // prędkości odtwarzania na wiele minut (bufor pusty, dźwięk się rwie), a nowe od razu działa pełną
++  // prędkością. Mierzymy czas pobrania każdej porcji i przy wolnych porcjach otwieramy połączenie
++  // od nowa; błąd połączenia też kończy się ponownym otwarciem zamiast wyjątku (abort → restart).
++  static constexpr int WOLNA_PORCJA_MS = 700;      // 14 KB wolniej niż ok. 20 KB/s
++  static constexpr int BARDZO_WOLNA_MS = 3000;     // jedna taka porcja wystarczy
++  static constexpr int WOLNYCH_Z_RZEDU = 3;
++  static constexpr int ODSTEP_PONOWIEN_MS = 10000; // nie częściej – gdy wolne jest całe Wi-Fi
++  static constexpr int PROB = 3;                   // prób pobrania porcji przy błędach
++  int wolnychZRzedu = 0;
++  bool pomijajPomiar = false;                      // pierwsza porcja po otwarciu zawiera handshake TLS
++  int64_t ostatniePonowienieMs = -ODSTEP_PONOWIEN_MS;
++  bool pobierzPorcje(size_t requestPosition);
++  void otworzPonownie(const char* powod);
++
+   std::string cdnUrl;
+   std::vector<uint8_t> audioKey;
+ 
+--- a/cspot/src/CDNAudioFile.cpp
++++ b/cspot/src/CDNAudioFile.cpp
+@@ -1,6 +1,9 @@
+ #include "CDNAudioFile.h"
+ 
+ #include <string.h>          // for memcpy
++#include <chrono>            // for steady_clock
++#include <exception>         // for exception
++#include <stdexcept>         // for runtime_error
+ #include <functional>        // for __base
+ #include <initializer_list>  // for initializer_list
+ #include <map>               // for operator!=, operator==
+@@ -130,17 +133,11 @@
+       this->enableRequestMargin = false;
+     }
+ 
+-    this->httpConnection->get(
+-        cdnUrl, {bell::HTTPClient::RangeHeader::range(
+-                    requestPosition, requestPosition + HTTP_BUFFER_SIZE - 1)});
+-    this->lastRequestPosition = requestPosition;
+-    this->lastRequestCapacity = this->httpConnection->contentLength();
+-
+-    this->httpConnection->stream().read((char*)this->httpBuffer.data(),
+-                                        lastRequestCapacity);
+-    this->decrypt(this->httpBuffer.data(), lastRequestCapacity,
+-
+-                  this->lastRequestPosition);
++    if (!pobierzPorcje(requestPosition)) {
++      // CDN nieosiągalny mimo ponowień: koniec utworu (następny) zamiast restartu urządzenia
++      CSPOT_LOG(error, "CDN: nie udało się pobrać danych, kończę utwór");
++      return 0;
++    }
+ 
+     return readBytes(dst, bytes);
+   }
+@@ -148,6 +145,66 @@
+   return bytes;
+ }
+ 
++static int64_t terazMs() {
++  return std::chrono::duration_cast<std::chrono::milliseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
++void CDNAudioFile::otworzPonownie(const char* powod) {
++  CSPOT_LOG(info, "CDN: nowe połączenie (%s)", powod);
++  this->ostatniePonowienieMs = terazMs();
++  this->wolnychZRzedu = 0;
++  this->pomijajPomiar = true;
++  this->httpConnection.reset();   // zamyka stare połączenie
++  auto nowe = std::make_unique<bell::HTTPClient::Response>();
++  nowe->connect(cdnUrl);          // może rzucić – obsługa w pobierzPorcje
++  this->httpConnection = std::move(nowe);
++}
++
++bool CDNAudioFile::pobierzPorcje(size_t requestPosition) {
++  for (int proba = 1; proba <= PROB; proba++) {
++    try {
++      if (!this->httpConnection) otworzPonownie("brak połączenia");
++      int64_t start = terazMs();
++      this->httpConnection->get(
++          cdnUrl, {bell::HTTPClient::RangeHeader::range(
++                      requestPosition, requestPosition + HTTP_BUFFER_SIZE - 1)});
++      size_t ile = this->httpConnection->contentLength();
++      if (ile == 0 || ile > (size_t)HTTP_BUFFER_SIZE)
++        throw std::runtime_error("zła długość odpowiedzi");
++      this->httpConnection->stream().read((char*)this->httpBuffer.data(), ile);
++      if (!this->httpConnection->stream()) throw std::runtime_error("przerwany odczyt");
++      int64_t czas = terazMs() - start;
++
++      this->lastRequestPosition = requestPosition;
++      this->lastRequestCapacity = ile;
++      this->decrypt(this->httpBuffer.data(), ile, requestPosition);
++
++      // pomiar prędkości tego połączenia
++      if (this->pomijajPomiar) {
++        this->pomijajPomiar = false;
++      } else if (czas >= BARDZO_WOLNA_MS || czas >= WOLNA_PORCJA_MS) {
++        this->wolnychZRzedu++;
++        bool zatkane = czas >= BARDZO_WOLNA_MS || this->wolnychZRzedu >= WOLNYCH_Z_RZEDU;
++        if (zatkane && terazMs() - this->ostatniePonowienieMs >= ODSTEP_PONOWIEN_MS) {
++          CSPOT_LOG(info, "CDN: wolne połączenie (%d ms na %u B, %d wolnych z rzędu)",
++                    (int)czas, (unsigned)ile, this->wolnychZRzedu);
++          this->httpConnection.reset();   // następna porcja otworzy nowe połączenie
++        }
++      } else {
++        this->wolnychZRzedu = 0;
++      }
++      return true;
++    } catch (const std::exception& e) {
++      CSPOT_LOG(error, "CDN: błąd pobierania (%s), próba %d z %d", e.what(), proba, PROB);
++      this->httpConnection.reset();
++      this->lastRequestCapacity = 0;
++    }
++  }
++  return false;
++}
++
+ size_t CDNAudioFile::getSize() {
+   return this->totalFileSize;
+ }
